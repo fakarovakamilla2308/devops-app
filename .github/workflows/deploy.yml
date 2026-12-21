@@ -1,34 +1,42 @@
-name: Deploy to Timeweb VPS
+name: Deploy DevOps App
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: devops-production
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup SSH Agent
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
-
-      - name: Deploy to Remote Server via SSH
+      - name: Deploy and verify
+        shell: bash
         env:
           HOST: ${{ secrets.SSH_HOST }}
-          USER: ${{ secrets.SSH_USER }}
+          USERNAME: ${{ secrets.SSH_USER }}
+          KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
-          ssh -o StrictHostKeyChecking=no $USER@$HOST << 'EOF'
-            cd /root/devops-app
-            
-            # Подтягиваем свежий код из репозитория
-            git pull origin main || git pull origin master || true
-            
-            # Запускаем проверенные скрипты сборки и деплоя
-            bash scripts/build.sh
-            bash scripts/deploy.sh
-          EOF
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+
+          printf '%s\n' "$KEY" | tr -d '\r' > "$d/key"
+          printf '%s\n' "$HOSTS" | tr -d '\r' > "$d/hosts"
+          unset KEY
+
+          ssh -T -i "$d/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/hosts" \
+            "$USERNAME@$HOST" deploy | tee "$d/log"
+
+          grep -Fxq "HEALTHY $GITHUB_SHA" "$d/log"
